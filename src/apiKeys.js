@@ -2,6 +2,9 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 const TABLE_KEYS = "chatbury_api_keys";
 const TABLE_REQUESTS = "chatbury_api_requests";
+const KEY_PREFIX = "cb_scrt_3682_";
+const LEGACY_KEY_PREFIX = "chb_sk_";
+const KEY_LOOKUP_RANDOM_CHARS = 8;
 
 function config() {
   const url = process.env.SUPABASE_URL;
@@ -35,7 +38,7 @@ const safeEqual = (a, b) => {
 };
 
 export async function createApiKey(uid, input = {}) {
-  const secret = `chb_sk_${randomBytes(32).toString("base64url")}`;
+  const secret = `${KEY_PREFIX}${randomBytes(32).toString("base64url")}`;
   const name = String(input.name || "Default key").trim().slice(0, 80) || "Default key";
   const scopes = Array.isArray(input.scopes) ? input.scopes.filter(x => x === "chat.completions") : ["chat.completions"];
   if (!scopes.length) throw new Error("At least one supported scope is required.");
@@ -44,7 +47,7 @@ export async function createApiKey(uid, input = {}) {
   const expires_at = days === null ? null : new Date(Date.now() + days * 86400000).toISOString();
   const rows = await db(TABLE_KEYS, "", {
     method: "POST",
-    body: { user_id: uid, name, key_prefix: secret.slice(0, 15), key_hash: hashKey(secret), scopes, expires_at }
+    body: { user_id: uid, name, key_prefix: secret.slice(0, KEY_PREFIX.length + KEY_LOOKUP_RANDOM_CHARS), key_hash: hashKey(secret), scopes, expires_at }
   });
   const row = rows[0];
   if (!row) throw new Error("Supabase did not return the created API key.");
@@ -65,9 +68,15 @@ export async function revokeApiKey(uid, id) {
 }
 
 export async function authenticateApiKey(value) {
-  if (typeof value !== "string" || !value.startsWith("chb_sk_") || value.length > 160) return null;
+  if (typeof value !== "string" || value.length > 160) return null;
+  const isCurrentFormat = value.startsWith(KEY_PREFIX);
+  const isLegacyFormat = value.startsWith(LEGACY_KEY_PREFIX);
+  if (!isCurrentFormat && !isLegacyFormat) return null;
   const digest = hashKey(value);
-  const rows = await db(TABLE_KEYS, `key_prefix=eq.${encodeURIComponent(value.slice(0, 15))}&revoked_at=is.null&select=id,user_id,key_hash,scopes,expires_at`);
+  const lookupPrefix = isCurrentFormat
+    ? value.slice(0, KEY_PREFIX.length + KEY_LOOKUP_RANDOM_CHARS)
+    : value.slice(0, 15);
+  const rows = await db(TABLE_KEYS, `key_prefix=eq.${encodeURIComponent(lookupPrefix)}&revoked_at=is.null&select=id,user_id,key_hash,scopes,expires_at`);
   const row = rows.find(item => typeof item.key_hash === "string" && safeEqual(item.key_hash, digest));
   if (!row || (row.expires_at && Date.parse(row.expires_at) <= Date.now())) return null;
   return { id: row.id, userId: row.user_id, scopes: row.scopes || [] };
