@@ -10,7 +10,7 @@ import {
   addMessage, renameConversation, deleteConversation, addUsage, getUsage
 } from "./store.js";
 import { streamGemini } from "./gemini.js";
-import { createApiKey, listApiKeys, revokeApiKey, authenticateApiKey, touchApiKey, logApiRequest } from "./apiKeys.js";
+import { createApiKey, listApiKeys, revokeApiKey, authenticateApiKey, touchApiKey, logApiRequest, getApiUsage } from "./apiKeys.js";
 
 const app = express();
 app.disable("x-powered-by");
@@ -44,7 +44,7 @@ app.post("/v1/chat/completions", async (req, res) => {
   let identity = null, model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
   let statusCode = 500, inputTokens = 0, outputTokens = 0;
   const authHeader = req.get("authorization") || "";
-  const match = authHeader.match(/^Bearer\\s+(chb_sk_[A-Za-z0-9_-]+)$/);
+  const match = authHeader.match(/^Bearer\s+(chb_sk_[A-Za-z0-9_-]+)$/);
   try {
     if (!match) { statusCode = 401; return res.status(401).json({ error: { message: "A valid Chatbury API key is required.", type: "authentication_error" } }); }
     identity = await authenticateApiKey(match[1]);
@@ -66,9 +66,9 @@ app.post("/v1/chat/completions", async (req, res) => {
     }
     const last = normalized[normalized.length - 1];
     if (last.role !== "user") { statusCode = 400; return res.status(400).json({ error: { message: "The final message must be from the user.", type: "invalid_request_error" } }); }
-    const system = normalized.filter(x => x.role === "system").map(x => x.content).join("\\n\\n");
+    const system = normalized.filter(x => x.role === "system").map(x => x.content).join("\n\n");
     const history = normalized.slice(0, -1).filter(x => x.role !== "system");
-    const prompt = system ? `System instructions:\\n${system}\\n\\nUser message:\\n${last.content}` : last.content;
+    const prompt = system ? `System instructions:\n${system}\n\nUser message:\n${last.content}` : last.content;
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) { statusCode = 503; return res.status(503).json({ error: { message: "The AI provider is not configured on the server.", type: "server_error" } }); }
     const result = await streamGemini({ apiKey, model, prompt, history, onText: () => {} });
@@ -102,7 +102,8 @@ app.post("/v1/chat/completions", async (req, res) => {
   }
 });
 
-\napp.use("/api", requireUser);
+
+app.use("/api", requireUser);
 app.get("/api/me", (req, res) => res.json({ uid: req.user.uid, email: req.user.email }));
 
 app.post("/api/keys", async (req, res, next) => {
