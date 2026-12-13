@@ -114,6 +114,9 @@ app.post("/api/keys", async (req, res, next) => {
 app.get("/api/keys", async (req, res, next) => {
   try { res.json(await listApiKeys(req.user.uid)); } catch (e) { next(e); }
 });
+app.get("/api/keys/usage", async (req, res, next) => {
+  try { res.json(await getApiUsage(req.user.uid)); } catch (e) { next(e); }
+});
 app.post("/api/keys/:id/revoke", async (req, res, next) => {
   try {
     if (!(await revokeApiKey(req.user.uid, req.params.id))) return res.status(404).json({ error: "Active API key not found." });
