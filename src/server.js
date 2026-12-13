@@ -43,7 +43,7 @@ app.post("/v1/chat/completions", async (req, res) => {
   let identity = null, model = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
   let statusCode = 500, inputTokens = 0, outputTokens = 0;
   const authHeader = req.get("authorization") || "";
-  const match = authHeader.match(/^Bearer\s+(chb_sk_[A-Za-z0-9_-]+)$/);
+  const match = authHeader.match(/^Bearer\s+((?:cb_scrt_3682_[A-Za-z0-9_-]+|chb_sk_[A-Za-z0-9_-]+))$/);
   try {
     if (!match) { statusCode = 401; return res.status(401).json({ error: { message: "A valid Chatbury API key is required.", type: "authentication_error" } }); }
     identity = await authenticateApiKey(match[1]);
