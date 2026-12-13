@@ -9,6 +9,7 @@ import {
   addMessage, renameConversation, deleteConversation, addUsage, getUsage
 } from "./store.js";
 import { streamGroq } from "./groq.js";
+import { buildSystemPrompt } from "./prompts.js";
 import { createApiKey, listApiKeys, revokeApiKey, authenticateApiKey, touchApiKey, logApiRequest, getApiUsage } from "./apiKeys.js";
 
 const app = express();
@@ -26,7 +27,6 @@ app.use(express.json({ limit: "1mb" }));
 
 app.get("/health", (_req, res) => res.json({ ok: true, service: "Chatbury V3 API" }));
 app.get("/api/health", (_req, res) => res.json({ ok: true, service: "Chatbury V3 API" }));
-
 
 const apiRate = new Map();
 function allowApiRequest(keyId) {
@@ -65,12 +65,11 @@ app.post("/v1/chat/completions", async (req, res) => {
     }
     const last = normalized[normalized.length - 1];
     if (last.role !== "user") { statusCode = 400; return res.status(400).json({ error: { message: "The final message must be from the user.", type: "invalid_request_error" } }); }
-    const system = normalized.filter(x => x.role === "system").map(x => x.content).join("\n\n");
+    const customSystem = normalized.filter(x => x.role === "system").map(x => x.content).join("\n\n");
     const history = normalized.slice(0, -1).filter(x => x.role !== "system");
-    const prompt = system ? `System instructions:\n${system}\n\nUser message:\n${last.content}` : last.content;
     const apiKey = process.env.GROQ_API_KEY;
     if (!apiKey) { statusCode = 503; return res.status(503).json({ error: { message: "The AI provider is not configured on the server.", type: "server_error" } }); }
-    const result = await streamGroq({ apiKey, model, prompt, history, onText: () => {} });
+    const result = await streamGroq({ apiKey, model, prompt: last.content, history, systemPrompt: customSystem, onText: () => {} });
     inputTokens = result.inputTokens || 0;
     outputTokens = result.outputTokens || 0;
     statusCode = 200;
@@ -100,7 +99,6 @@ app.post("/v1/chat/completions", async (req, res) => {
     }
   }
 });
-
 
 app.use("/api", requireUser);
 app.get("/api/me", (req, res) => res.json({ uid: req.user.uid, email: req.user.email }));
