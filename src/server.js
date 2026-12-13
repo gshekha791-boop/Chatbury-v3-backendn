@@ -8,7 +8,7 @@ import {
   listConversations, createConversation, getConversation, getMessages,
   addMessage, renameConversation, deleteConversation, addUsage, getUsage
 } from "./store.js";
-import { streamGemini } from "./gemini.js";
+import { streamGroq } from "./groq.js";
 import { createApiKey, listApiKeys, revokeApiKey, authenticateApiKey, touchApiKey, logApiRequest, getApiUsage } from "./apiKeys.js";
 
 const app = express();
@@ -40,7 +40,7 @@ function allowApiRequest(keyId) {
 
 app.post("/v1/chat/completions", async (req, res) => {
   const started = Date.now();
-  let identity = null, model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+  let identity = null, model = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
   let statusCode = 500, inputTokens = 0, outputTokens = 0;
   const authHeader = req.get("authorization") || "";
   const match = authHeader.match(/^Bearer\s+(chb_sk_[A-Za-z0-9_-]+)$/);
@@ -68,9 +68,9 @@ app.post("/v1/chat/completions", async (req, res) => {
     const system = normalized.filter(x => x.role === "system").map(x => x.content).join("\n\n");
     const history = normalized.slice(0, -1).filter(x => x.role !== "system");
     const prompt = system ? `System instructions:\n${system}\n\nUser message:\n${last.content}` : last.content;
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = process.env.GROQ_API_KEY;
     if (!apiKey) { statusCode = 503; return res.status(503).json({ error: { message: "The AI provider is not configured on the server.", type: "server_error" } }); }
-    const result = await streamGemini({ apiKey, model, prompt, history, onText: () => {} });
+    const result = await streamGroq({ apiKey, model, prompt, history, onText: () => {} });
     inputTokens = result.inputTokens || 0;
     outputTokens = result.outputTokens || 0;
     statusCode = 200;
@@ -157,7 +157,7 @@ app.delete("/api/conversations/:id", async (req, res, next) => {
 app.get("/api/usage", async (req, res, next) => {
   try { res.json(await getUsage(req.user.uid)); } catch (e) { next(e); }
 });
-app.get("/api/models", (_req, res) => res.json({ models: [process.env.GEMINI_MODEL || "gemini-2.5-flash"] }));
+app.get("/api/models", (_req, res) => res.json({ models: [process.env.GROQ_MODEL || "llama-3.3-70b-versatile"] }));
 
 app.post("/api/chat/stream", async (req, res) => {
   const { message, conversationId, regenerate = false } = req.body || {};
@@ -176,8 +176,8 @@ app.post("/api/chat/stream", async (req, res) => {
     if (!prior) return res.status(404).json({ error: "Conversation not found." });
     if (!regenerate) await addMessage(req.user.uid, id, "user", message.trim());
     const history = regenerate ? prior.slice(0, -1) : prior;
-    const key = req.get("x-gemini-api-key") || req.get("x-goog-api-key") || process.env.GEMINI_API_KEY;
-    if (!key) return res.status(503).json({ error: "Gemini API key is missing. Add one in Chatbury Settings or configure GEMINI_API_KEY on the server." });
+    const key = req.get("x-groq-api-key") || process.env.GROQ_API_KEY;
+    if (!key) return res.status(503).json({ error: "Groq API key is missing. Add one in Chatbury Settings or configure GROQ_API_KEY on the server." });
 
     res.status(200);
     res.set({
@@ -191,7 +191,7 @@ app.post("/api/chat/stream", async (req, res) => {
     send("meta", { conversationId: id });
 
     try {
-      const result = await streamGemini({
+      const result = await streamGroq({
         apiKey: key,
         model: process.env.GEMINI_MODEL || "gemini-2.5-flash",
         prompt: message.trim(),
