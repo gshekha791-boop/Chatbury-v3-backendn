@@ -4,7 +4,6 @@ import { randomUUID } from "node:crypto";
 import cors from "cors";
 import helmet from "helmet";
 import { requireUser } from "./auth.js";
-import { auth } from "./firebase.js";
 import {
   listConversations, createConversation, getConversation, getMessages,
   addMessage, renameConversation, deleteConversation, addUsage, getUsage
