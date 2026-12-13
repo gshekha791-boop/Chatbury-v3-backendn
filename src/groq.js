@@ -1,12 +1,20 @@
+import { buildSystemPrompt } from "./prompts.js";
+
 const API = "https://api.groq.com/openai/v1/chat/completions";
 
-export async function streamGroq({ apiKey, model, prompt, history = [], onText = () => {} }) {
-  const messages = [];
-  for (const item of history.slice(-30)) {
+export async function streamGroq({ apiKey, model, prompt, history = [], systemPrompt = "", onText = () => {} }) {
+  const messages = [{ role: "system", content: buildSystemPrompt(systemPrompt) }];
+  const recent = [];
+  let budget = 60000;
+  for (const item of history.slice(-30).reverse()) {
     if (!item || !["user", "assistant"].includes(item.role) || typeof item.content !== "string") continue;
-    messages.push({ role: item.role, content: item.content.slice(0, 20000) });
+    const content = item.content.slice(0, 20000);
+    if (content.length > budget) break;
+    recent.push({ role: item.role, content });
+    budget -= content.length;
   }
-  messages.push({ role: "user", content: prompt.slice(0, 20000) });
+  messages.push(...recent.reverse());
+  messages.push({ role: "user", content: String(prompt).slice(0, 20000) });
 
   const response = await fetch(API, {
     method: "POST",
