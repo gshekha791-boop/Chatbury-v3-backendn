@@ -1,5 +1,6 @@
 import "dotenv/config";
 import express from "express";
+import { randomUUID } from "node:crypto";
 import cors from "cors";
 import helmet from "helmet";
 import { requireUser } from "./auth.js";
@@ -9,6 +10,7 @@ import {
   addMessage, renameConversation, deleteConversation, addUsage, getUsage
 } from "./store.js";
 import { streamGemini } from "./gemini.js";
+import { createApiKey, listApiKeys, revokeApiKey, authenticateApiKey, touchApiKey, logApiRequest } from "./apiKeys.js";
 
 const app = express();
 app.disable("x-powered-by");
@@ -26,8 +28,98 @@ app.use(express.json({ limit: "1mb" }));
 app.get("/health", (_req, res) => res.json({ ok: true, service: "Chatbury V3 API" }));
 app.get("/api/health", (_req, res) => res.json({ ok: true, service: "Chatbury V3 API" }));
 
-app.use("/api", requireUser);
+
+const apiRate = new Map();
+function allowApiRequest(keyId) {
+  const now = Date.now();
+  const bucket = apiRate.get(keyId) || { start: now, count: 0 };
+  if (now - bucket.start >= 60000) { bucket.start = now; bucket.count = 0; }
+  bucket.count += 1;
+  apiRate.set(keyId, bucket);
+  return bucket.count <= 60;
+}
+
+app.post("/v1/chat/completions", async (req, res) => {
+  const started = Date.now();
+  let identity = null, model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+  let statusCode = 500, inputTokens = 0, outputTokens = 0;
+  const authHeader = req.get("authorization") || "";
+  const match = authHeader.match(/^Bearer\\s+(chb_sk_[A-Za-z0-9_-]+)$/);
+  try {
+    if (!match) { statusCode = 401; return res.status(401).json({ error: { message: "A valid Chatbury API key is required.", type: "authentication_error" } }); }
+    identity = await authenticateApiKey(match[1]);
+    if (!identity) { statusCode = 401; return res.status(401).json({ error: { message: "Invalid, expired, or revoked API key.", type: "authentication_error" } }); }
+    if (!identity.scopes.includes("chat.completions")) { statusCode = 403; return res.status(403).json({ error: { message: "This API key does not have the chat.completions scope.", type: "permission_error" } }); }
+    if (!allowApiRequest(identity.id)) { statusCode = 429; return res.status(429).json({ error: { message: "Rate limit exceeded. Try again in a minute.", type: "rate_limit_error" } }); }
+    if (req.body?.stream === true) { statusCode = 400; return res.status(400).json({ error: { message: "Streaming is not available yet. Set stream to false.", type: "invalid_request_error" } }); }
+    const messages = req.body?.messages;
+    if (!Array.isArray(messages) || messages.length < 1 || messages.length > 100) {
+      statusCode = 400; return res.status(400).json({ error: { message: "messages must be an array containing 1 to 100 messages.", type: "invalid_request_error" } });
+    }
+    const normalized = [];
+    for (const item of messages) {
+      if (!item || !["system", "user", "assistant"].includes(item.role) || typeof item.content !== "string") {
+        statusCode = 400; return res.status(400).json({ error: { message: "Each message must have a supported role and string content.", type: "invalid_request_error" } });
+      }
+      if (item.content.length > 20000) { statusCode = 413; return res.status(413).json({ error: { message: "A message is too long.", type: "invalid_request_error" } }); }
+      normalized.push({ role: item.role, content: item.content });
+    }
+    const last = normalized[normalized.length - 1];
+    if (last.role !== "user") { statusCode = 400; return res.status(400).json({ error: { message: "The final message must be from the user.", type: "invalid_request_error" } }); }
+    const system = normalized.filter(x => x.role === "system").map(x => x.content).join("\\n\\n");
+    const history = normalized.slice(0, -1).filter(x => x.role !== "system");
+    const prompt = system ? `System instructions:\\n${system}\\n\\nUser message:\\n${last.content}` : last.content;
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) { statusCode = 503; return res.status(503).json({ error: { message: "The AI provider is not configured on the server.", type: "server_error" } }); }
+    const result = await streamGemini({ apiKey, model, prompt, history, onText: () => {} });
+    inputTokens = result.inputTokens || 0;
+    outputTokens = result.outputTokens || 0;
+    statusCode = 200;
+    return res.json({
+      id: `chatcmpl-${randomUUID()}`,
+      object: "chat.completion",
+      created: Math.floor(Date.now() / 1000),
+      model,
+      choices: [{ index: 0, message: { role: "assistant", content: result.text }, finish_reason: "stop" }],
+      usage: { prompt_tokens: inputTokens, completion_tokens: outputTokens, total_tokens: inputTokens + outputTokens }
+    });
+  } catch (error) {
+    console.error("Private API request failed:", error.message);
+    statusCode = 500;
+    return res.status(500).json({ error: { message: "The AI request failed. Please try again.", type: "server_error" } });
+  } finally {
+    if (identity) {
+      try {
+        await touchApiKey(identity.id);
+        await logApiRequest({
+          api_key_id: identity.id, user_id: identity.userId, model,
+          endpoint: "/v1/chat/completions", status_code: statusCode,
+          input_tokens: inputTokens, output_tokens: outputTokens,
+          latency_ms: Date.now() - started
+        });
+      } catch (error) { console.error("API usage logging failed:", error.message); }
+    }
+  }
+});
+
+\napp.use("/api", requireUser);
 app.get("/api/me", (req, res) => res.json({ uid: req.user.uid, email: req.user.email }));
+
+app.post("/api/keys", async (req, res, next) => {
+  try {
+    const created = await createApiKey(req.user.uid, req.body || {});
+    res.status(201).json({ ...created, warning: "Copy this secret now. It will not be shown again." });
+  } catch (e) { next(e); }
+});
+app.get("/api/keys", async (req, res, next) => {
+  try { res.json(await listApiKeys(req.user.uid)); } catch (e) { next(e); }
+});
+app.post("/api/keys/:id/revoke", async (req, res, next) => {
+  try {
+    if (!(await revokeApiKey(req.user.uid, req.params.id))) return res.status(404).json({ error: "Active API key not found." });
+    res.json({ ok: true, revoked: true });
+  } catch (e) { next(e); }
+});
 
 app.get("/api/conversations", async (req, res, next) => {
   try { res.json(await listConversations(req.user.uid)); } catch (e) { next(e); }
