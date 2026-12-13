@@ -193,7 +193,7 @@ app.post("/api/chat/stream", async (req, res) => {
     try {
       const result = await streamGroq({
         apiKey: key,
-        model: process.env.GEMINI_MODEL || "gemini-2.5-flash",
+        model: process.env.GROQ_MODEL || "llama-3.3-70b-versatile",
         prompt: message.trim(),
         history,
         onText: text => send("delta", { text })
