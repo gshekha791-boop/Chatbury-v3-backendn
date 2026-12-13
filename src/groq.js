@@ -35,7 +35,7 @@ export async function streamGroq({ apiKey, model, prompt, history = [], onText =
   let pending = "", fullText = "", inputTokens = 0, outputTokens = 0;
 
   const consume = block => {
-    for (const line of block.split(/\\r?\\n/)) {
+    for (const line of block.split(/\r?\n/)) {
       if (!line.startsWith("data:")) continue;
       const data = line.slice(5).trim();
       if (!data || data === "[DONE]") continue;
@@ -58,7 +58,7 @@ export async function streamGroq({ apiKey, model, prompt, history = [], onText =
     if (done) break;
     pending += decoder.decode(value, { stream: true });
     let index;
-    while ((index = pending.indexOf("\\n\\n")) !== -1) {
+    while ((index = pending.indexOf("\n\n")) !== -1) {
       consume(pending.slice(0, index));
       pending = pending.slice(index + 2);
     }
