@@ -82,3 +82,7 @@ export async function touchApiKey(id) {
 export async function logApiRequest(entry) {
   await db(TABLE_REQUESTS, "", { method: "POST", body: entry, prefer: "return=minimal" });
 }
+
+export async function getApiUsage(uid) {
+  return db(TABLE_REQUESTS, `user_id=eq.${encodeURIComponent(uid)}&select=id,api_key_id,model,endpoint,status_code,input_tokens,output_tokens,latency_ms,created_at&order=created_at.desc&limit=200`);
+}
